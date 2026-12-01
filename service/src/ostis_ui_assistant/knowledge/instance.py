@@ -109,6 +109,7 @@ class _Reader:
 
     def __init__(self) -> None:
         self._keynodes: dict[str, ScAddr | None] = {}
+        self._property_keys: dict[int, str] | None = None
 
     def keynode(self, idtf: str) -> ScAddr | None:
         if idtf not in self._keynodes:
@@ -190,24 +191,53 @@ class _Reader:
                 return str(idtf)
         return ""
 
+    def property_index(self) -> dict[int, str]:
+        """Индекс «узел свойства → ключ» по классам `concept_ui_<key>`.
+
+        В БЗ редактора свойство — отдельный узел: экземпляр класса
+        `concept_ui_<key>`, связанный с компонентом perm-pos дугой. Индекс
+        строится один раз на запрос (27 шаблонов), а не по шаблону на каждый
+        компонент.
+        """
+        if self._property_keys is not None:
+            return self._property_keys
+        index: dict[int, str] = {}
+        for key in sorted(PROPERTY_KEYS):
+            class_addr = self.keynode(f"concept_ui_{key}")
+            if class_addr is None:
+                continue
+            templ = ScTemplate()
+            templ.triple(
+                class_addr,
+                sc_type.VAR_PERM_POS_ARC,
+                (sc_type.VAR_NODE, "_property"),
+            )
+            for row in search_by_template(templ):
+                prop = row.get("_property")
+                if prop is not None and prop.is_valid():
+                    index[int(prop.value)] = key
+        self._property_keys = index
+        return index
+
     def properties_of(self, node: ScAddr) -> dict[str, str]:
+        index = self.property_index()
         templ = ScTemplate()
-        templ.quintuple(
-            node,
-            sc_type.VAR_COMMON_ARC,
-            (sc_type.VAR_NODE_LINK, "_value"),
-            sc_type.VAR_PERM_POS_ARC,
+        templ.triple(
             (sc_type.VAR_NODE, "_property"),
+            sc_type.VAR_PERM_POS_ARC,
+            node,
         )
         result: dict[str, str] = {}
         for row in search_by_template(templ):
-            idtf = get_element_system_identifier(row.get("_property"))
-            key = str(idtf or "").removeprefix("concept_ui_")
-            if key not in PROPERTY_KEYS:
+            prop = row.get("_property")
+            if prop is None:
                 continue
-            value = get_link_content_data(row.get("_value"))
-            if value is not None and str(value):
-                result[key] = str(value)
+            key = index.get(int(prop.value))
+            if key is None:
+                continue
+            value = self.link_value(prop, "nrel_ui_value")
+            if value:
+                result[key] = value
         return result
 
     def targets_of(self, node: ScAddr, relation: str) -> list[str]:

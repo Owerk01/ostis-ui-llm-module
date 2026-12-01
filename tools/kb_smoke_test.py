@@ -21,7 +21,7 @@ from sc_client.client import search_by_template
 from sc_client.constants import sc_type
 from sc_client.models import ScTemplate
 from sc_kpm import ScKeynodes
-from sc_kpm.utils import get_element_system_identifier
+from sc_kpm.utils import get_element_system_identifier, get_link_content_data
 
 SC_WS_URL = os.environ.get("SC_WS_URL", "ws://127.0.0.1:8090/ws_json")
 
@@ -59,6 +59,7 @@ def main() -> int:
     has_component = ScKeynodes.resolve("nrel_ui_has_component", sc_type.CONST_NODE_NON_ROLE)
     object_cls = ScKeynodes.resolve("concept_ui_object", sc_type.CONST_NODE_CLASS)
     inclusion = ScKeynodes.resolve("nrel_inclusion", sc_type.CONST_NODE_NON_ROLE)
+    value_rel = ScKeynodes.resolve("nrel_ui_value", sc_type.CONST_NODE_NON_ROLE)
 
     if not interface_cls.is_valid():
         fail("не резолвится concept_ui_interface — схема UI не загружена")
@@ -111,6 +112,41 @@ def main() -> int:
 
     if type_count == 0:
         fail("ни у одного компонента не определён тип из concept_ui_*")
+
+    # Свойства — отдельные узлы экземпляров классов concept_ui_<key>; к
+    # компоненту дуга идет perm-pos, значение — nrel_ui_value.
+    text_prop = ScKeynodes.resolve("ex_login_cmp_10_text_value", sc_type.CONST_NODE)
+    action_prop = ScKeynodes.resolve("ex_login_cmp_10_action_id", sc_type.CONST_NODE)
+    if not text_prop.is_valid() or not action_prop.is_valid():
+        fail("не найдены свойства ex_login_cmp_10_* — загрузите ui_examples/Вход_в_систему__ex_login.scs")
+
+    value_template = ScTemplate()
+    value_template.quintuple(
+        text_prop,
+        sc_type.VAR_COMMON_ARC,
+        sc_type.VAR_NODE >> "_value",
+        sc_type.VAR_PERM_POS_ARC,
+        value_rel,
+    )
+    text_value: str | None = None
+    for value_row in search_by_template(value_template):
+        text_value = get_link_content_data(value_row.get("_value"))
+    if text_value != "Sign in":
+        fail(f"для ex_login_cmp_10 ожидалось text_value=Sign in, получено {text_value!r}")
+
+    action_template = ScTemplate()
+    action_template.quintuple(
+        action_prop,
+        sc_type.VAR_COMMON_ARC,
+        sc_type.VAR_NODE >> "_value",
+        sc_type.VAR_PERM_POS_ARC,
+        value_rel,
+    )
+    action_id: str | None = None
+    for action_row in search_by_template(action_template):
+        action_id = get_link_content_data(action_row.get("_value"))
+    if action_id != "auth_submit":
+        fail(f"для ex_login_cmp_10 ожидалось action_id=auth_submit, получено {action_id!r}")
 
     print("СМОУК ПРОЙДЕН")
     return 0
