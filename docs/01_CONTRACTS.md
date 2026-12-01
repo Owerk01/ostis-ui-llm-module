@@ -350,8 +350,8 @@ Read-путь читает экземпляр только через `ScKeynode
    Плоская форма `ask(dialogId, question, onDelta?, signal?)` сохраняется для
    совместимости.
 3. Ожидание — подписка `AfterGenerateIncomingArc` на узел действия плюс
-   опрос `action_finished` каждые 400 мс; клиентский таймаут 35 с из
-   `DIALOG_CLIENT_TIMEOUT_S` / `VITE_DIALOG_CLIENT_TIMEOUT_S` (не хардкодится).
+   опрос `action_finished` каждые 400 мс; клиентский таймаут 350 с из
+   `DIALOG_CLIENT_TIMEOUT_S` / `VITE_DIALOG_CLIENT_TIMEOUT_S=350000` (не хардкодится).
 4. Ответ читается из результата действия: текст, состояние, код, время, модель,
    версия промпта, основания (`SourceRef`).
 5. `cancel()` — **мягкая отмена**: панель перестаёт ждать и помечает сообщение
@@ -455,8 +455,8 @@ LLM в обработчике события не выполняется.
 |---|---|---|
 | Воркеры генерации | 1 (допустимо 1–2) | `DIALOG_WORKER_THREADS` |
 | Очередь запросов | 16 | `DIALOG_QUEUE_SIZE` |
-| Интерактивный таймаут LLM | 25 с (< 30 с у редактора) | `LLM_TIMEOUT_S` |
-| Клиентский таймаут ожидания (strict > LLM_TIMEOUT_S) | 35 с | `DIALOG_CLIENT_TIMEOUT_S` / `VITE_DIALOG_CLIENT_TIMEOUT_S=35000` |
+| Интерактивный таймаут LLM | 300 с (генерация 4B-модели с контекстом) | `LLM_TIMEOUT_S` |
+| Клиентский таймаут ожидания (strict > LLM_TIMEOUT_S) | 350 с | `DIALOG_CLIENT_TIMEOUT_S` / `VITE_DIALOG_CLIENT_TIMEOUT_S=350000` |
 | Прогрев модели при старте | включён, до 120 с | `LLM_WARMUP_ENABLED`, `LLM_WARMUP_TIMEOUT_S` |
 | Таймаут eval | 120 с | `LLM_TIMEOUT_S_BATCH` |
 | Heartbeat сервиса | каждые 5 с | `SERVICE_HEARTBEAT_INTERVAL_S` |

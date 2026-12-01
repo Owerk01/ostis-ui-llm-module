@@ -24,8 +24,8 @@ def test_timeout_order_validation() -> None:
 
 def test_defaults_satisfy_timeout_order() -> None:
     s = Settings()
-    assert s.llm_timeout_s == 25.0
-    assert s.dialog_client_timeout_s == 35.0
+    assert s.llm_timeout_s == 300.0
+    assert s.dialog_client_timeout_s == 350.0
     assert s.dialog_client_timeout_s > s.llm_timeout_s
 
 

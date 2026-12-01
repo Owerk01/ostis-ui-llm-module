@@ -107,8 +107,8 @@ def test_health_from_service_node_ready(settings: Settings) -> None:
     assert health["knowledgeSource"] == "kb"
     assert health["queueDepth"] == 0
     assert health["contractVersion"] == CONTRACT_VERSION
-    assert health["timeouts"]["llmTimeoutS"] == 25.0
-    assert health["timeouts"]["dialogClientTimeoutS"] == 35.0
+    assert health["timeouts"]["llmTimeoutS"] == 300.0
+    assert health["timeouts"]["dialogClientTimeoutS"] == 350.0
 
 
 def test_health_agent_stopped_or_heartbeat_stale(settings: Settings) -> None:

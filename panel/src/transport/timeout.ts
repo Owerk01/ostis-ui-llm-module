@@ -2,11 +2,11 @@
  * Разрешение клиентского таймаута ожидания ответа.
  *
  * Приоритет: явно переданный clientTimeoutMs > переменная сборки
- * VITE_DIALOG_CLIENT_TIMEOUT_S > значение по умолчанию 35 с.
+ * VITE_DIALOG_CLIENT_TIMEOUT_S > значение по умолчанию 350 с.
  * Константа 30 с из редактора больше не жёстко закодирована.
  */
 
-const DEFAULT_CLIENT_TIMEOUT_MS = 35_000
+const DEFAULT_CLIENT_TIMEOUT_MS = 350_000
 
 export function resolveClientTimeoutMs(clientTimeoutMs?: number): number {
   const envTimeoutMs =
