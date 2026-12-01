@@ -34,7 +34,6 @@ class FakeKb:
         self.links: dict[int, str] = {}
         self.identifiers: dict[int, str] = {}
         self.contents: dict[str, list[list[ScAddr]]] = {}
-        self.properties: dict[tuple[int, int], str] = {}
         self._next = 1000
 
     def addr(self) -> ScAddr:
@@ -61,9 +60,12 @@ class FakeKb:
         self.keynode(idtf)
 
     def property(self, source: ScAddr, key: str, value: str) -> None:
+        """Свойство как в БЗ редактора: отдельный узел класса concept_ui_<key>."""
+        prop = self.addr()
         link = self.link(value)
-        self.relate(source, "nrel_ui_value", link)
-        self.properties[(source.value, link.value)] = key
+        self.relate(self.keynode(f"concept_ui_{key}"), "perm_pos", prop)
+        self.relate(prop, "perm_pos", source)
+        self.relate(prop, "nrel_ui_value", link)
 
     def search(self, template: ScTemplate) -> list[Row]:
         triples = template.triple_list
@@ -71,20 +73,6 @@ class FakeKb:
             first, second = triples
             source_value = getattr(first.source, "value", first.source)
             source_value = getattr(source_value, "value", source_value)
-            if getattr(second.source, "alias", None) == "_property":
-                source = source_value
-                rows: list[Row] = []
-                for (node, link), key in self.properties.items():
-                    if node == source:
-                        rows.append(
-                            Row(
-                                {
-                                    "_value": self.addr_from_int(link),
-                                    "_property": self.keynode(f"concept_ui_{key}"),
-                                }
-                            )
-                        )
-                return rows
             relation = self._relation_of(second.source.value)
             if relation and first.target.alias == "_target":
                 return [
@@ -98,18 +86,39 @@ class FakeKb:
                     for (source, idtf), targets in self.relations.items()
                     if idtf == relation and any(link.value == link_value for link in targets)
                 ]
-        if len(triples) == 1 and triples[0].source.alias == "_class":
-            component = getattr(triples[0].target.value, "value", triples[0].target.value)
-            result: list[Row] = []
-            for idtf, addr in self.keynodes.items():
-                if idtf.startswith("concept_ui_") and any(
-                    target.value == component
-                    for (source, relation), targets in self.relations.items()
-                    for target in targets
-                    if source == addr.value and relation == "perm_pos"
-                ):
-                    result.append(Row({"_class": addr}))
-            return result
+        if len(triples) == 1:
+            first = triples[0]
+            source_alias = getattr(first.source, "alias", None)
+            target_alias = getattr(first.target, "alias", None)
+            if target_alias == "_property":
+                source = getattr(first.source, "value", first.source)
+                source = getattr(source, "value", source)
+                return [
+                    Row({"_property": item})
+                    for item in self.relations.get((source, "perm_pos"), [])
+                ]
+            if source_alias == "_property":
+                target = getattr(first.target, "value", first.target)
+                target = getattr(target, "value", target)
+                rows: list[Row] = []
+                for (source, relation), targets in self.relations.items():
+                    if relation == "perm_pos" and any(
+                        getattr(item, "value", item) == target for item in targets
+                    ):
+                        rows.append(Row({"_property": self.addr_from_int(source)}))
+                return rows
+            if source_alias == "_class":
+                component = getattr(first.target.value, "value", first.target.value)
+                result: list[Row] = []
+                for idtf, addr in self.keynodes.items():
+                    if idtf.startswith("concept_ui_") and any(
+                        getattr(target, "value", target) == component
+                        for (source, relation), targets in self.relations.items()
+                        for target in targets
+                        if source == addr.value and relation == "perm_pos"
+                    ):
+                        result.append(Row({"_class": addr}))
+                return result
         return []
 
     def _relation_of(self, value: object) -> str | None:
