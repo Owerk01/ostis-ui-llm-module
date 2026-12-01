@@ -155,6 +155,36 @@ def test_ask_passes_previous_turns_without_current(settings) -> None:
     ]
 
 
+def test_ask_ignores_history_from_before_service_start(settings) -> None:
+    service = FakeService()
+    service.session_started_at = "2026-12-01T16:00:00Z"
+    app = create_app(settings, service=service)
+    with TestClient(app) as test_client:
+        dialogs = app.state.dialogs
+        dialog_id = dialogs.create_dialog()
+        old_user = dialogs.add_user_message(dialog_id, "старый вопрос")
+        old_user.created_at = "2026-12-01T15:00:00+00:00"
+        old_assistant = dialogs.add_assistant_pending(dialog_id)
+        old_assistant.created_at = "2026-12-01T15:00:01+00:00"
+        dialogs.update_assistant(
+            dialog_id,
+            old_assistant.id,
+            text="старый ответ",
+            state="done",
+            code="ok",
+        )
+
+        with test_client.stream(
+            "POST",
+            "/ask",
+            json={"question": "новый вопрос", "dialog_id": dialog_id},
+        ) as response:
+            assert response.status_code == 200
+            assert parse_sse(response.iter_lines())[-1]["event"] == "done"
+
+    assert service.last_history == []
+
+
 def test_ask_rejects_empty_question(client: TestClient) -> None:
     assert client.post("/ask", json={"question": ""}).status_code == 422
     response = client.post("/ask", json={"question": "   "})

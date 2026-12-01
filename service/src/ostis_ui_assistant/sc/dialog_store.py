@@ -26,6 +26,7 @@ from sc_kpm.utils import (
 )
 from sc_kpm.utils.action_utils import get_action_result
 
+from ..knowledge.history import parse_iso
 from ..knowledge.identifiers import NEW_CLASSES
 from . import keynodes as kn
 from .outcomes import DEFAULT_CODE, MESSAGE_CODES, PENDING_CODE, normalize_code
@@ -506,13 +507,19 @@ def read_history(dialog: ScAddr) -> list[dict[str, Any]]:
 
 
 def read_last_context(
-    dialog: ScAddr, *, exclude: Iterable[Any] = ()
+    dialog: ScAddr,
+    *,
+    exclude: Iterable[Any] = (),
+    since: str | None = None,
 ) -> ScAddr | None:
     """Последний узел контекста из сообщений диалога; только чтение.
 
     След `nrel_ui_dialog_context` пишется на user-сообщении вместе с `rrel_3`.
     Если следующий вопрос пришёл без нового контекста, его надо восстановить
     из истории, иначе анафора («а откуда она читает?») теряет референт.
+
+    `since` — момент старта текущей сессии сервиса. Контекст, записанный до
+    него, не восстанавливается: перезапуск агента начинает диалог заново.
     """
     excluded = {str(value) for value in exclude}
     templ = ScTemplate()
@@ -531,6 +538,12 @@ def read_last_context(
         ScKeynodes["nrel_ui_dialog_context"],
     )
     ordinals = _bulk_ordinals(dialog)
+    boundary = parse_iso(since)
+    times = (
+        _bulk_link_values(dialog, "nrel_ui_message_time")
+        if boundary is not None
+        else {}
+    )
     best: tuple[int, int, ScAddr] | None = None
     for index, row in enumerate(search_by_template(templ)):
         message = row.get("_message")
@@ -541,6 +554,11 @@ def read_last_context(
             continue
         if not context.is_valid():
             continue
+        if boundary is not None:
+            moment = parse_iso(times.get(message.value))
+            # Без времени нельзя доказать, что контекст из текущей сессии.
+            if moment is None or moment < boundary:
+                continue
         candidate = (ordinals.get(message.value, 0), index)
         if best is None or candidate > best[:2]:
             best = (candidate[0], candidate[1], context)

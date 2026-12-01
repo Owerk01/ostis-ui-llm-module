@@ -12,7 +12,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from ..config import Settings
-from ..knowledge.history import prepare_history
+from ..knowledge.history import messages_since, prepare_history
 from ..knowledge.instance import InstanceContext, read_interface
 from ..knowledge.service import Cancelled, KnowledgeService
 from ..llm.base import LLMTimeout, LLMUnavailable
@@ -156,8 +156,13 @@ def create_app(
         cancel_event = cancels.create(assistant.id)
 
         # Текущий вопрос и ещё pending-ответ не являются историей для промпта.
+        # История ограничена текущей сессией сервиса: после перезапуска старые
+        # ходы не подмешиваются, даже если клиент переиспользует dialog_id.
+        session_started_at = getattr(knowledge, "session_started_at", None)
+        if not isinstance(session_started_at, str):
+            session_started_at = None
         history = prepare_history(
-            dialogs.history(dialog_id),
+            messages_since(dialogs.history(dialog_id), session_started_at),
             settings.dialog_history_turns,
             exclude_ids=(user_message.id, assistant.id),
         )

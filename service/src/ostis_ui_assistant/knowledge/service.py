@@ -85,6 +85,14 @@ class KnowledgeService:
     ) -> None:
         self.settings = settings
         self._state = state
+        # Граница текущей сессии: история и контекст из прошлых запусков не
+        # должны попадать в промпт после перезапуска агента.
+        self._started_at = (
+            datetime.now(timezone.utc)
+            .replace(microsecond=0)
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
         self.pack = load_pack(settings.knowledge_pack_path)
         self.template = load_template(settings.prompt_path)
         self.kb_status = KbStatus()
@@ -130,6 +138,16 @@ class KnowledgeService:
     @property
     def prompt_version(self) -> str:
         return self.settings.prompt_version
+
+    @property
+    def session_started_at(self) -> str:
+        """Момент старта сервиса — граница истории и контекста текущей сессии."""
+        snapshot = getattr(self._state, "snapshot", None)
+        if callable(snapshot):
+            started = snapshot().get("started_at")
+            if isinstance(started, str) and started:
+                return started
+        return self._started_at
 
     # --- прогрев модели -------------------------------------------------
 

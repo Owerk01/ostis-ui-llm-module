@@ -140,6 +140,80 @@ def test_worker_passes_recent_history_without_current_message(monkeypatch) -> No
     assert complete.call_args.args[1] == "ответ"
 
 
+def test_worker_drops_history_from_before_service_start(monkeypatch) -> None:
+    service = MagicMock()
+    service.session_started_at = "2026-12-01T16:00:00Z"
+    raw_history = [
+        {
+            "scAddr": 1,
+            "role": "user",
+            "text": "старый вопрос",
+            "state": "done",
+            "code": "ok",
+            "createdAt": "2026-12-01T15:00:00Z",
+        },
+        {
+            "scAddr": 2,
+            "role": "assistant",
+            "text": "старый ответ",
+            "state": "done",
+            "code": "ok",
+            "createdAt": "2026-12-01T15:00:01Z",
+        },
+        {
+            "scAddr": 3,
+            "role": "user",
+            "text": "новый вопрос",
+            "state": "done",
+            "code": "ok",
+            "createdAt": "2026-12-01T16:00:05Z",
+        },
+        {
+            "scAddr": 4,
+            "role": "assistant",
+            "text": "новый ответ",
+            "state": "done",
+            "code": "ok",
+            "createdAt": "2026-12-01T16:00:06Z",
+        },
+    ]
+    monkeypatch.setattr(
+        worker_module.dialog_store, "read_history", lambda _: raw_history
+    )
+    job = _job()
+    job.question_addr = MagicMock(value=3)
+
+    history = DialogWorker(service, _settings())._history(job)
+
+    assert history == [{"role": "assistant", "content": "новый ответ"}]
+
+
+def test_worker_passes_session_start_to_context_lookup(monkeypatch) -> None:
+    _patch_common(monkeypatch)
+    seen: dict[str, str | None] = {}
+
+    def fake_context(dialog, *, exclude=(), since=None):
+        seen["since"] = since
+        return None
+
+    monkeypatch.setattr(worker_module.dialog_store, "read_last_context", fake_context)
+    service = MagicMock()
+    service.session_started_at = "2026-12-01T16:00:00Z"
+    service.answer.return_value = AnswerResult(
+        text="ответ",
+        model="qwen",
+        prompt_version="v4",
+        pack_version="2026-11-18T18:02:18Z",
+        sources=[],
+        latency_ms=1.0,
+        knowledge_source="kb",
+    )
+
+    DialogWorker(service, _settings())._process(_job())
+
+    assert seen["since"] == "2026-12-01T16:00:00Z"
+
+
 def test_worker_waits_for_warmup_before_answer(monkeypatch) -> None:
     _patch_common(monkeypatch)
     calls: list[str] = []

@@ -18,7 +18,7 @@ from sc_kpm import ScKeynodes
 from sc_kpm.utils.action_utils import finish_action_with_status
 
 from ..config import Settings
-from ..knowledge.history import message_key, prepare_history
+from ..knowledge.history import message_key, messages_since, prepare_history
 from ..knowledge.identifiers import PROPERTY_KEYS
 from ..knowledge.instance import InstanceContext, read_context
 from ..knowledge.service import Cancelled, KnowledgeService
@@ -143,7 +143,9 @@ class DialogWorker:
             # Пользователь может уточнить предыдущий вопрос, не повторно
             # выделяя компонент. Контекст хранится на прошлом сообщении БЗ.
             try:
-                context_addr = dialog_store.read_last_context(job.dialog)
+                context_addr = dialog_store.read_last_context(
+                    job.dialog, since=self._session_started_at()
+                )
             except Exception as exc:  # noqa: BLE001 - контекст не должен ронять ответ
                 logger.warning("Не удалось восстановить контекст из истории: %s", exc)
         if context_addr is not None:
@@ -223,10 +225,17 @@ class DialogWorker:
             result.latency_ms,
         )
 
+    def _session_started_at(self) -> str | None:
+        """Момент старта сервиса: граница истории и контекста текущей сессии."""
+        value = getattr(self._service, "session_started_at", None)
+        return value if isinstance(value, str) and value else None
+
     def _history(self, job: DialogJob) -> list[dict[str, str]]:
         """Последние завершённые сообщения диалога без текущего вопроса и pending."""
         try:
-            raw = dialog_store.read_history(job.dialog)
+            raw = messages_since(
+                dialog_store.read_history(job.dialog), self._session_started_at()
+            )
         except Exception as exc:  # noqa: BLE001 - история не должна ронять ответ
             logger.warning("Не удалось прочитать историю диалога: %s", exc)
             return []

@@ -137,7 +137,9 @@ def test_worker_restores_context_from_previous_turn(monkeypatch) -> None:
         components=[ComponentData(idtf="ex_login_cmp_10")],
     )
     seen: list[InstanceContext | None] = []
-    monkeypatch.setattr(worker_module.dialog_store, "read_last_context", lambda _: 777)
+    monkeypatch.setattr(
+        worker_module.dialog_store, "read_last_context", lambda *args, **kwargs: 777
+    )
     monkeypatch.setattr(
         worker_module, "read_context", lambda addr: instance if addr == 777 else None
     )

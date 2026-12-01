@@ -231,3 +231,17 @@ def test_warmup_disabled_is_not_loading(settings: Settings) -> None:
     health = service.health()
     assert health["llm"]["warmup"] == "disabled"
     assert health["modelLoading"] is False
+
+
+def test_session_started_at_uses_service_state(settings: Settings) -> None:
+    state = ServiceState(settings)
+    state._state = {"started_at": "2026-12-01T16:00:00Z"}
+    service = KnowledgeService(
+        settings.model_copy(update={"knowledge_source": "fallback"}),
+        backend=DummyBackend(),
+        state=state,
+    )
+    try:
+        assert service.session_started_at == "2026-12-01T16:00:00Z"
+    finally:
+        service.close()
