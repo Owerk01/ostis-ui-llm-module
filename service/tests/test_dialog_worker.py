@@ -140,6 +140,29 @@ def test_worker_passes_recent_history_without_current_message(monkeypatch) -> No
     assert complete.call_args.args[1] == "ответ"
 
 
+def test_worker_waits_for_warmup_before_answer(monkeypatch) -> None:
+    _patch_common(monkeypatch)
+    calls: list[str] = []
+    service = MagicMock()
+    service.ensure_warm.side_effect = lambda timeout=None: calls.append("warmup")
+    service.answer.side_effect = lambda *args, **kwargs: (
+        calls.append("answer")
+        or AnswerResult(
+            text="ответ",
+            model="qwen",
+            prompt_version="v4",
+            pack_version="2026-11-18T18:02:18Z",
+            sources=[],
+            latency_ms=1.0,
+            knowledge_source="kb",
+        )
+    )
+
+    DialogWorker(service, _settings())._process(_job())
+
+    assert calls == ["warmup", "answer"]
+
+
 def test_finished_action_is_skipped(monkeypatch) -> None:
     complete, finish = _patch_common(monkeypatch, finished=True)
     service = MagicMock()

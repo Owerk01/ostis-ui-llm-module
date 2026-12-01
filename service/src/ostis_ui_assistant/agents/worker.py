@@ -154,6 +154,14 @@ class DialogWorker:
                 logger.warning("Не удалось прочитать контекст rrel_3: %s", exc)
         history = self._history(job)
         try:
+            # Холодная загрузка модели не должна входить в llm_timeout_s:
+            # ждём стартовый прогрев и повторно грузим модель после простоя,
+            # как и direct-http.
+            warm = getattr(self._service, "ensure_warm", None)
+            if not callable(warm):
+                warm = getattr(self._service, "wait_warmup", None)
+            if callable(warm):
+                warm(getattr(self._settings, "llm_warmup_timeout_s", None))
             # При корректной остановке сервиса `_stop` мягко прерывает генерацию.
             answer_kwargs: dict[str, Any] = {"cancel_event": self._stop, "history": history}
             if instance is not None:

@@ -396,9 +396,22 @@ user- и одно assistant-сообщение; тест `test_late_result_recov
 `nrel_ui_service_state` / `nrel_ui_service_heartbeat`) и возвращает как минимум:
 `schemaLoaded`, `agentAlive` (heartbeat свежее `service_lease_ttl_s`), `state`
 (`starting|ready|degraded|busy|stopping|stopped`), `model`, `packVersion`,
-`promptVersion`, `knowledgeSource`, `queueDepth`, `contractVersion`. Fallback
-через историю (`healthFromMessages`) остаётся только если узел состояния недоступен.
-Поля `llm`/`kb` сохранены для обратной совместимости; миграции не требуется.
+`promptVersion`, `knowledgeSource`, `queueDepth`, `contractVersion`, а также
+`warmup` (`pending|loading|ready|failed|disabled`), `modelLoading` и
+`llm.loaded` — признак того, что модель реально находится в памяти провайдера,
+а не просто скачана. Fallback через историю (`healthFromMessages`) остаётся
+только если узел состояния недоступен. Поля `llm`/`kb` сохранены для обратной
+совместимости; миграции не требуется.
+
+При старте сервис прогревает модель в фоне. В sc-режиме воркер диалога ждёт
+завершения прогрева перед генерацией, в direct-http — `/ask`. Поэтому холодная
+загрузка не попадает в `llm_timeout_s` первого вопроса и действие, пришедшее во
+время загрузки, не теряется. Если Ollama выгрузила модель после
+`LLM_KEEP_ALIVE`, `ensure_warm()` перед генерацией проверяет `/api/ps` и
+загружает её повторно — простой не превращается в таймаут. Пока идёт прогрев,
+узел состояния отдаёт `warmup=loading`, панель показывает «модель загружается»
+и блокирует отправку. Прогрев не пишется в `dialog.jsonl` и не входит в
+метрики оценки.
 
 `KnowledgeService.health()` (direct-http) отдаёт те же поля из `ServiceState`,
 который передаётся в конструктор, плюс `timeouts` с фактическими значениями
@@ -429,6 +442,7 @@ LLM в обработчике события не выполняется.
 | Очередь запросов | 16 | `DIALOG_QUEUE_SIZE` |
 | Интерактивный таймаут LLM | 25 с (< 30 с у редактора) | `LLM_TIMEOUT_S` |
 | Клиентский таймаут ожидания (strict > LLM_TIMEOUT_S) | 35 с | `DIALOG_CLIENT_TIMEOUT_S` / `VITE_DIALOG_CLIENT_TIMEOUT_S=35000` |
+| Прогрев модели при старте | включён, до 120 с | `LLM_WARMUP_ENABLED`, `LLM_WARMUP_TIMEOUT_S` |
 | Таймаут eval | 120 с | `LLM_TIMEOUT_S_BATCH` |
 | Heartbeat сервиса | каждые 5 с | `SERVICE_HEARTBEAT_INTERVAL_S` |
 | Протухание аренды | 20 с | `SERVICE_LEASE_TTL_S` |

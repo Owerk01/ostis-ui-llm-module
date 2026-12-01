@@ -32,6 +32,15 @@ class LLMStats:
     tokens_unavailable: bool = False
 
 
+@dataclass
+class WarmupResult:
+    """Итог прогрева: модель уже в памяти или загружена этим вызовом."""
+
+    loaded: bool
+    skipped: bool = False
+    duration_ms: float = 0.0
+
+
 class LLMBackend(Protocol):
     model: str
 

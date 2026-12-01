@@ -7,7 +7,7 @@ import time
 from typing import Iterator
 
 from ..config import Settings
-from .base import LLMStats, LLMTimeout, LLMUnavailable
+from .base import LLMStats, LLMTimeout, LLMUnavailable, WarmupResult
 
 logger = logging.getLogger(__name__)
 
@@ -116,3 +116,11 @@ class OpenAIBackend:
             return True
         except Exception:  # SDK поднимает разные типы ошибок
             return False
+
+    def loaded(self) -> bool:
+        """Удалённый провайдер сам управляет загрузкой модели."""
+        return self.health()
+
+    def warmup(self) -> WarmupResult:
+        """Для OpenAI-совместимого API отдельного прогрева нет."""
+        return WarmupResult(loaded=self.health(), skipped=True, duration_ms=0.0)

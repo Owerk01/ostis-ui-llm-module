@@ -149,6 +149,48 @@ def test_ollama_health_failure_is_false() -> None:
     assert backend.health() is False
 
 
+def test_ollama_warmup_loads_model_and_reports_duration() -> None:
+    calls: list[str] = []
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.path == "/api/ps":
+            return httpx.Response(200, json={"models": []})
+        if request.url.path == "/api/generate":
+            captured.update(json.loads(request.content))
+            return httpx.Response(200, json={"done": True, "load_duration": 1_234_000_000})
+        return httpx.Response(404)
+
+    backend = OllamaBackend(ollama_settings(), http_client=ollama_client(handler))
+    result = backend.warmup()
+
+    assert result.loaded is True
+    assert result.skipped is False
+    assert result.duration_ms == pytest.approx(1234.0)
+    assert calls == ["/api/ps", "/api/generate"]
+    assert captured["model"] == "qwen3.5:4b"
+    assert captured["prompt"] == ""
+    assert captured["stream"] is False
+    assert captured["keep_alive"] == "30m"
+    assert captured["options"]["num_ctx"] == 8192
+
+
+def test_ollama_warmup_skips_already_loaded_model() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(200, json={"models": [{"name": "qwen3.5:4b"}]})
+
+    backend = OllamaBackend(ollama_settings(), http_client=ollama_client(handler))
+    result = backend.warmup()
+
+    assert result.loaded is True
+    assert result.skipped is True
+    assert calls == ["/api/ps"]
+
+
 # --- OpenAI ---------------------------------------------------------------
 
 

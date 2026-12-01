@@ -20,6 +20,9 @@ export interface ServiceStateSnapshot {
   knowledgeSource?: KnowledgeSource | null
   contractVersion?: string | null
   queueSize?: number | null
+  warmupState?: string | null
+  modelLoaded?: boolean | null
+  warmupMs?: number | null
 }
 
 /** JSON из sc-link → нормализованный снимок; null при отсутствии/битом JSON. */
@@ -42,6 +45,10 @@ export function parseServiceState(value: string | null): ServiceStateSnapshot | 
       contractVersion: str('contract_version'),
       knowledgeSource: source === 'kb' || source === 'fallback' ? source : null,
       queueSize: typeof raw.queue_size === 'number' ? raw.queue_size : null,
+      warmupState: str('warmup_state'),
+      modelLoaded:
+        typeof raw.model_loaded === 'boolean' ? (raw.model_loaded as boolean) : null,
+      warmupMs: typeof raw.warmup_ms === 'number' ? raw.warmup_ms : null,
     }
   } catch {
     return null

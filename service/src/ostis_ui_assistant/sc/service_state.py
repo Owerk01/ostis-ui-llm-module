@@ -135,6 +135,11 @@ class ServiceState:
                 "queue_capacity": self.settings.dialog_queue_size,
                 "queue_size": 0,
                 "active_requests": 0,
+                # Прогрев LLM: панель показывает «модель загружается» до ready.
+                "warmup_state": "pending",
+                "model_loaded": None,
+                "warmup_ms": 0.0,
+                "warmup_error": "",
                 "pid": os.getpid(),
                 "host": socket.gethostname(),
             }
@@ -202,6 +207,26 @@ class ServiceState:
         with self._lock:
             self._state["state"] = state
             self._state.update(fields)
+            self._state["heartbeat_at"] = now_iso()
+            self._write_state()
+            self._write_heartbeat()
+
+    def set_warmup(
+        self,
+        state: str,
+        *,
+        loaded: bool | None = None,
+        duration_ms: float = 0.0,
+        error: str = "",
+    ) -> None:
+        """Пишет прогресс загрузки модели, не меняя основное состояние сервиса."""
+        with self._lock:
+            if self.node is None:
+                return
+            self._state["warmup_state"] = state
+            self._state["model_loaded"] = loaded
+            self._state["warmup_ms"] = round(float(duration_ms), 1)
+            self._state["warmup_error"] = error
             self._state["heartbeat_at"] = now_iso()
             self._write_state()
             self._write_heartbeat()

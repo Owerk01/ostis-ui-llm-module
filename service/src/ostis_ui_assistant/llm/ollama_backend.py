@@ -9,7 +9,7 @@ from typing import Iterator
 import httpx
 
 from ..config import Settings
-from .base import LLMStats, LLMTimeout, LLMUnavailable
+from .base import LLMStats, LLMTimeout, LLMUnavailable, WarmupResult
 
 
 class OllamaBackend:
@@ -19,11 +19,14 @@ class OllamaBackend:
         self.model = settings.llm_model
         self._base_url = settings.llm_base_url.rstrip("/")
         self._url = f"{self._base_url}/api/chat"
+        self._generate_url = f"{self._base_url}/api/generate"
+        self._ps_url = f"{self._base_url}/api/ps"
         self._num_ctx = settings.llm_num_ctx
         self._temperature = settings.llm_temperature
         self._top_p = settings.llm_top_p
         self._think = settings.llm_think
         self._keep_alive = settings.llm_keep_alive
+        self._warmup_timeout_s = settings.llm_warmup_timeout_s
         self._max_tokens = settings.llm_max_output_tokens
         self._owns_client = http_client is None
         self._client = http_client or httpx.Client(
@@ -108,6 +111,69 @@ class OllamaBackend:
             return self.model in names
         except (httpx.HTTPError, ValueError):
             return False
+
+    def loaded(self) -> bool:
+        """Модель уже в памяти Ollama (`/api/ps`), а не просто скачана."""
+        try:
+            response = self._client.get(self._ps_url, timeout=3.0)
+            if response.status_code != 200:
+                return False
+            models = response.json().get("models", [])
+            return any(
+                self.model in {item.get("name"), item.get("model")}
+                for item in models
+            )
+        except (httpx.HTTPError, ValueError):
+            return False
+
+    def warmup(self) -> WarmupResult:
+        """Загружает модель в память до первого вопроса пользователя.
+
+        Пустой `/api/generate` не порождает пользовательского ответа и не
+        попадает в журнал диалога/метрики. Если модель уже загружена, запрос
+        не отправляется.
+        """
+        started = time.perf_counter()
+        if self.loaded():
+            return WarmupResult(
+                loaded=True,
+                skipped=True,
+                duration_ms=round((time.perf_counter() - started) * 1000, 1),
+            )
+
+        payload = {
+            "model": self.model,
+            "prompt": "",
+            "stream": False,
+            "think": self._think,
+            "keep_alive": self._keep_alive,
+            "options": {
+                "num_ctx": self._num_ctx,
+                "num_predict": 1,
+            },
+        }
+        try:
+            response = self._client.post(
+                self._generate_url,
+                json=payload,
+                timeout=httpx.Timeout(self._warmup_timeout_s, connect=5.0),
+            )
+            response.raise_for_status()
+            data = response.json()
+        except httpx.TimeoutException as exc:
+            raise LLMTimeout(
+                f"Прогрев модели не завершился за {self._warmup_timeout_s:.0f} с"
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise LLMUnavailable(f"Ollama недоступна при прогреве: {exc}") from exc
+
+        load_ns = int(data.get("load_duration") or 0)
+        duration_ms = (
+            load_ns / 1e6
+            if load_ns
+            else (time.perf_counter() - started) * 1000
+        )
+        return WarmupResult(loaded=True, duration_ms=round(duration_ms, 1))
 
     def close(self) -> None:
         if self._owns_client:

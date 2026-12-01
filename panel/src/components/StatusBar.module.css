@@ -25,6 +25,10 @@
   background: #dc2626;
 }
 
+.oaa-dot-warn {
+  background: #d97706;
+}
+
 .oaa-item {
   white-space: nowrap;
 }

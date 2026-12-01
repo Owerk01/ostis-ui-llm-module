@@ -142,7 +142,14 @@ export class ScMemoryTransport implements AssistantTransport {
     }
 
     return {
-      llm: { backend: 'sc-memory', model, reachable: connected },
+      llm: {
+        backend: 'sc-memory',
+        model,
+        reachable: connected,
+        loaded: serviceSnapshot?.modelLoaded ?? null,
+        warmup: serviceSnapshot?.warmupState ?? undefined,
+        warmupMs: serviceSnapshot?.warmupMs ?? undefined,
+      },
       kb: {
         connected,
         knowledgeSource: source,
@@ -151,6 +158,7 @@ export class ScMemoryTransport implements AssistantTransport {
       schemaLoaded: connected,
       agentAlive,
       state: serviceState,
+      modelLoading: serviceSnapshot?.warmupState === 'loading',
       model,
       packVersion,
       promptVersion: serviceSnapshot?.promptVersion ?? undefined,

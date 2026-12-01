@@ -97,6 +97,16 @@ class KnowledgeService:
         self.knowledge_source = self.kb_status.source
         self.backend = backend or create_backend(settings)
         self._log_lock = threading.Lock()
+        # Прогрев модели: загрузка в VRAM не должна попадать в ожидание первого
+        # вопроса. Состояние пишется в узел сервиса и отдаётся в /health.
+        self._warmup_lock = threading.Lock()
+        self._warmup_state = "pending"
+        self._warmup_loaded: bool | None = None
+        self._warmup_ms = 0.0
+        self._warmup_error = ""
+        self._warmup_event = threading.Event()
+        self._warmup_thread: threading.Thread | None = None
+        self._rewarm_lock = threading.Lock()
         self._prompt: PromptBuildResult = build_prompt(self.pack, self.template)
         self._source_map = self._build_source_map()
         self._source_aliases = {
@@ -120,6 +130,158 @@ class KnowledgeService:
     @property
     def prompt_version(self) -> str:
         return self.settings.prompt_version
+
+    # --- прогрев модели -------------------------------------------------
+
+    def start_warmup(self) -> None:
+        """Запускает фоновую загрузку модели; повторный вызов ничего не делает."""
+        with self._warmup_lock:
+            if self._warmup_state != "pending":
+                return
+            warmup = getattr(self.backend, "warmup", None)
+            if not self.settings.llm_warmup_enabled or not callable(warmup):
+                self._warmup_state = "disabled"
+                self._warmup_loaded = None
+                disabled = True
+            else:
+                self._warmup_state = "loading"
+                self._warmup_loaded = False
+                disabled = False
+        self._sync_warmup_state()
+        if disabled:
+            self._warmup_event.set()
+            logger.info("Прогрев модели отключён (LLM_WARMUP_ENABLED=false)")
+            return
+
+        thread = threading.Thread(
+            target=self._warmup_worker, name="llm-warmup", daemon=True
+        )
+        with self._warmup_lock:
+            self._warmup_thread = thread
+        thread.start()
+
+    def _warmup_worker(self) -> None:
+        started = time.perf_counter()
+        try:
+            result = self.backend.warmup()  # type: ignore[attr-defined]
+            elapsed_ms = (time.perf_counter() - started) * 1000
+            loaded = bool(getattr(result, "loaded", True))
+            duration_ms = float(getattr(result, "duration_ms", 0.0) or elapsed_ms)
+            state = "ready" if loaded else "failed"
+            error = "" if loaded else "модель не загрузилась"
+        except Exception as exc:  # noqa: BLE001 - прогрев не должен ронять сервис
+            state = "failed"
+            loaded = False
+            duration_ms = (time.perf_counter() - started) * 1000
+            error = str(exc)
+
+        with self._warmup_lock:
+            self._warmup_state = state
+            self._warmup_loaded = loaded
+            self._warmup_ms = round(duration_ms, 1)
+            self._warmup_error = error
+
+        if state == "ready":
+            logger.info("Модель прогрета за %.0f мс", duration_ms)
+        else:
+            logger.warning("Прогрев модели не удался: %s", error)
+        # Сначала фиксируем итог в узле сервиса, потом отпускаем ожидающих:
+        # иначе /ask может стартовать с ещё не записанным warmup=ready.
+        self._sync_warmup_state()
+        self._warmup_event.set()
+
+    def warmup_status(self) -> dict[str, Any]:
+        with self._warmup_lock:
+            return {
+                "state": self._warmup_state,
+                "loaded": self._warmup_loaded,
+                "ms": self._warmup_ms,
+                "error": self._warmup_error,
+            }
+
+    def wait_warmup(self, timeout: float | None = None) -> dict[str, Any]:
+        """Ждёт завершения прогрева; возвращает текущий статус."""
+        self._warmup_event.wait(None if timeout is None else max(0.0, timeout))
+        return self.warmup_status()
+
+    def ensure_warm(self, timeout: float | None = None) -> dict[str, Any]:
+        """Гарантирует модель в памяти перед генерацией.
+
+        Обрабатывает два случая: стартовый прогрев ещё идёт (ждём его) и
+        модель была выгружена после `keep_alive` (греем заново). Проверка
+        `/api/ps` имеет смысл только для Ollama; у OpenAI-совместимого API
+        холодной загрузки на нашей стороне нет.
+        """
+        if not self.settings.llm_warmup_enabled:
+            return self.warmup_status()
+        if not callable(getattr(self.backend, "warmup", None)):
+            return self.warmup_status()
+        if self._warmup_state == "pending":
+            self.start_warmup()
+        if not self._warmup_event.is_set():
+            self.wait_warmup(timeout)
+
+        loaded_check = getattr(self.backend, "loaded", None)
+        if self.settings.llm_backend != "ollama" or not callable(loaded_check):
+            return self.warmup_status()
+        if loaded_check():
+            return self.warmup_status()
+        return self._rewarm()
+
+    def _rewarm(self) -> dict[str, Any]:
+        """Повторная загрузка выгруженной модели; сериализована между воркерами."""
+        with self._rewarm_lock:
+            loaded_check = getattr(self.backend, "loaded", None)
+            if callable(loaded_check) and loaded_check():
+                return self.warmup_status()
+            with self._warmup_lock:
+                self._warmup_state = "loading"
+                self._warmup_loaded = False
+            self._sync_warmup_state()
+            started = time.perf_counter()
+            try:
+                result = self.backend.warmup()  # type: ignore[attr-defined]
+                elapsed_ms = (time.perf_counter() - started) * 1000
+                loaded = bool(getattr(result, "loaded", True))
+                duration_ms = float(
+                    getattr(result, "duration_ms", 0.0) or elapsed_ms
+                )
+                state = "ready" if loaded else "failed"
+                error = "" if loaded else "модель не загрузилась"
+            except Exception as exc:  # noqa: BLE001 - прогрев не должен ронять сервис
+                state = "failed"
+                loaded = False
+                duration_ms = (time.perf_counter() - started) * 1000
+                error = str(exc)
+
+            with self._warmup_lock:
+                self._warmup_state = state
+                self._warmup_loaded = loaded
+                self._warmup_ms = round(duration_ms, 1)
+                self._warmup_error = error
+
+            if state == "ready":
+                logger.info("Модель прогрета повторно за %.0f мс", duration_ms)
+            else:
+                logger.warning("Повторный прогрев модели не удался: %s", error)
+            self._sync_warmup_state()
+            self._warmup_event.set()
+            return self.warmup_status()
+
+    def _sync_warmup_state(self) -> None:
+        if self._state is None:
+            return
+        with self._warmup_lock:
+            state = self._warmup_state
+            loaded = self._warmup_loaded
+            duration_ms = self._warmup_ms
+            error = self._warmup_error
+        try:
+            self._state.set_warmup(
+                state, loaded=loaded, duration_ms=duration_ms, error=error
+            )
+        except Exception:  # noqa: BLE001 - health не должен падать из-за записи
+            logger.warning("Не удалось записать состояние прогрева в БЗ", exc_info=True)
 
     def _build_source_map(self) -> dict[str, str]:
         result: dict[str, str] = {}
@@ -420,6 +582,11 @@ class KnowledgeService:
         snapshot = self._state.snapshot() if self._state is not None else None
         ttl = self.settings.service_lease_ttl_s
         now = datetime.now(timezone.utc)
+        warmup = self.warmup_status()
+        warmup_state = str(warmup["state"])
+        model_loaded = warmup["loaded"]
+        warmup_ms = float(warmup["ms"])
+        warmup_error = str(warmup["error"])
 
         schema_loaded = bool(self.kb_status.connected)
         agent_alive = False
@@ -445,6 +612,10 @@ class KnowledgeService:
             pack_version = str(snapshot.get("pack_version", self.pack_version))
             prompt_version = str(snapshot.get("prompt_version", self.prompt_version))
             knowledge_source = str(snapshot.get("knowledge_source", self.knowledge_source))
+            warmup_state = str(snapshot.get("warmup_state", warmup_state))
+            model_loaded = snapshot.get("model_loaded", model_loaded)
+            warmup_ms = float(snapshot.get("warmup_ms", warmup_ms) or 0)
+            warmup_error = str(snapshot.get("warmup_error", warmup_error))
 
         return {
             "llm": {
@@ -452,6 +623,11 @@ class KnowledgeService:
                 "model": model,
                 "reachable": self.backend.health(),
                 "model_available": model_available,
+                # loaded — модель реально в памяти, а не просто скачана.
+                "loaded": model_loaded,
+                "warmup": warmup_state,
+                "warmupMs": warmup_ms,
+                "warmupError": warmup_error,
             },
             "kb": {
                 "connected": self.kb_status.connected,
@@ -466,6 +642,8 @@ class KnowledgeService:
             "schemaLoaded": schema_loaded,
             "agentAlive": agent_alive,
             "state": service_state,
+            "modelLoading": warmup_state == "loading",
+            "warmup": warmup_state,
             "model": model,
             "packVersion": pack_version,
             "promptVersion": prompt_version,

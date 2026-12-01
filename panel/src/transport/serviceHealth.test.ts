@@ -17,6 +17,9 @@ const SNAPSHOT = JSON.stringify({
   queue_capacity: 16,
   queue_size: 0,
   active_requests: 0,
+  warmup_state: 'loading',
+  model_loaded: false,
+  warmup_ms: 0,
   pid: 1,
   host: 'host',
 })
@@ -33,6 +36,9 @@ test('parseServiceState: поля узла состояния доступны �
   assert.equal(snapshot.knowledgeSource, 'kb')
   assert.equal(snapshot.contractVersion, CONTRACT_VERSION)
   assert.equal(snapshot.queueSize, 0)
+  assert.equal(snapshot.warmupState, 'loading')
+  assert.equal(snapshot.modelLoaded, false)
+  assert.equal(snapshot.warmupMs, 0)
 })
 
 test('parseServiceState: пустой или битый JSON — null', () => {

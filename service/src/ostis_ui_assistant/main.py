@@ -35,6 +35,10 @@ def run_sc_memory(settings: Settings) -> None:
         worker = None
         try:
             service = KnowledgeService(settings, state=state)
+            # Прогрев идёт в фоне, а воркер ждёт его перед генерацией: действие,
+            # пришедшее во время загрузки, не теряется и не оплачивает холодный
+            # старт из llm_timeout_s. Панель показывает «модель загружается».
+            service.start_warmup()
             worker = DialogWorker(service, settings, state)
             closed = close_orphan_actions(settings)
             if closed:

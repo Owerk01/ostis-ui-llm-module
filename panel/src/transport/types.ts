@@ -61,12 +61,23 @@ export interface AskOptions {
 export type AskOptionsArg = AskOptions | ((chunk: string) => void) | undefined
 
 export interface AssistantHealth {
-  llm: { backend: string; model: string | null; reachable: boolean }
+  llm: {
+    backend: string
+    model: string | null
+    reachable: boolean
+    /** Модель реально в памяти провайдера (Ollama `/api/ps`). */
+    loaded?: boolean | null
+    /** pending | loading | ready | failed | disabled. */
+    warmup?: string
+    warmupMs?: number
+  }
   kb: { connected: boolean; knowledgeSource: KnowledgeSource; packVersion: string }
   /** Источник и состояние сервиса из узла состояния (sc-memory). */
   schemaLoaded?: boolean
   agentAlive?: boolean
   state?: string
+  /** Сервис ещё загружает модель; ввод лучше блокировать. */
+  modelLoading?: boolean
   model?: string | null
   promptVersion?: string
   knowledgeSource?: KnowledgeSource

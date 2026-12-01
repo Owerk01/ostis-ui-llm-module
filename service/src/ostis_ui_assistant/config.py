@@ -36,6 +36,11 @@ class Settings(BaseSettings):
     # Клиентский таймаут ожидания ответа. Должен строго превышать llm_timeout_s,
     # иначе клиент оборвёт запрос раньше, чем LLM успеет ответить.
     dialog_client_timeout_s: float = 35.0
+    # Прогрев модели при старте: загрузка в VRAM не должна попадать в ожидание
+    # первого вопроса. Таймаут прогрева не связан с интерактивным: холодная
+    # загрузка 4B-модели может занимать десятки секунд.
+    llm_warmup_enabled: bool = True
+    llm_warmup_timeout_s: float = 120.0
     llm_max_output_tokens: int = 512
     # Явное разделение бюджета промпта (T7): знания / история / экземпляр / вывод.
     knowledge_token_budget: int = 3500
@@ -93,6 +98,11 @@ class Settings(BaseSettings):
             raise ValueError(
                 "DIALOG_HISTORY_TURNS не может быть отрицательным: "
                 f"{self.dialog_history_turns}"
+            )
+        if self.llm_warmup_timeout_s <= 0:
+            raise ValueError(
+                "LLM_WARMUP_TIMEOUT_S должен быть положительным: "
+                f"{self.llm_warmup_timeout_s}"
             )
         budgets = (
             self.knowledge_token_budget

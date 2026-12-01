@@ -68,6 +68,11 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        # Прогрев в фоне: /health успевает ответить «модель загружается»,
+        # а /ask ждёт завершения прогрева перед обращением к LLM.
+        start_warmup = getattr(knowledge, "start_warmup", None)
+        if callable(start_warmup):
+            start_warmup()
         yield
         knowledge.close()
 
@@ -168,6 +173,13 @@ def create_app(
                 },
             )
             try:
+                warm = getattr(knowledge, "ensure_warm", None)
+                if not callable(warm):
+                    warm = getattr(knowledge, "wait_warmup", None)
+                if callable(warm):
+                    # Холодная загрузка не входит в llm_timeout_s: ждём её
+                    # отдельно, чтобы первый вопрос не обрывался по таймауту.
+                    warm(settings.llm_warmup_timeout_s)
                 answer_kwargs = {"cancel_event": cancel_event, "history": history}
                 if context is not None:
                     answer_kwargs["context"] = context

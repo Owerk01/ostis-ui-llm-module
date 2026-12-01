@@ -153,6 +153,9 @@ export class DirectHttpTransport implements AssistantTransport {
         backend: body.llm?.backend ?? 'unknown',
         model: body.llm?.model ?? 'unknown',
         reachable: Boolean(body.llm?.reachable),
+        loaded: body.llm?.loaded ?? null,
+        warmup: body.llm?.warmup,
+        warmupMs: body.llm?.warmupMs,
       },
       kb: {
         connected: Boolean(body.kb?.connected),
@@ -162,6 +165,7 @@ export class DirectHttpTransport implements AssistantTransport {
       schemaLoaded: body.schemaLoaded,
       agentAlive: body.agentAlive,
       state: body.state,
+      modelLoading: body.modelLoading ?? body.llm?.warmup === 'loading',
       model: body.model ?? body.llm.model,
       packVersion: body.packVersion ?? body.kb.packVersion,
       promptVersion: body.promptVersion,

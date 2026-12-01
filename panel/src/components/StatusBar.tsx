@@ -23,11 +23,25 @@ export function StatusBar({
   const source = health?.kb.knowledgeSource ?? 'unknown'
   const scMode = health?.llm.backend === 'sc-memory'
   const model = health?.llm.model
+  const warmup = health?.llm.warmup
+  // «Загружается» — только пока прогрев идёт и модель ещё не в памяти.
+  const loading =
+    health?.modelLoading === true ||
+    warmup === 'loading' ||
+    (warmup !== 'disabled' &&
+      warmup !== 'failed' &&
+      health?.llm.loaded === false &&
+      reachable)
+  const dotClass = loading
+    ? styles['oaa-dot-warn']
+    : reachable
+      ? styles['oaa-dot-ok']
+      : styles['oaa-dot-bad']
 
   return (
     <div className={styles['oaa-status']} role="status">
       <span
-        className={`${styles['oaa-dot']} ${reachable ? styles['oaa-dot-ok'] : styles['oaa-dot-bad']}`}
+        className={`${styles['oaa-dot']} ${dotClass}`}
         aria-hidden="true"
       />
       <span className={styles['oaa-item']}>
@@ -38,12 +52,20 @@ export function StatusBar({
               <span className={styles['oaa-strong']}>
                 {model ?? 'через sc-агент'}
               </span>
-              {!reachable ? ' — БЗ недоступна' : ''}
+              {loading
+                ? ' — модель загружается…'
+                : !reachable
+                  ? ' — БЗ недоступна'
+                  : ''}
             </>
           ) : (
             <>
               LLM: <span className={styles['oaa-strong']}>{model ?? 'неизвестна'}</span>
-              {!reachable ? ' — недоступна' : ''}
+              {loading
+                ? ' — модель загружается…'
+                : !reachable
+                  ? ' — недоступна'
+                  : ''}
             </>
           )
         ) : healthError ? (

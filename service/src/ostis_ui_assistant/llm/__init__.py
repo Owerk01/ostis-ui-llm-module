@@ -6,6 +6,7 @@ from .base import (
     LLMStats,
     LLMTimeout,
     LLMUnavailable,
+    WarmupResult,
     create_backend,
 )
 
@@ -15,5 +16,6 @@ __all__ = [
     "LLMStats",
     "LLMTimeout",
     "LLMUnavailable",
+    "WarmupResult",
     "create_backend",
 ]

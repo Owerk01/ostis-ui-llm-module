@@ -80,6 +80,25 @@ export function AssistantPanel({
     }
   }, [transport])
 
+  const modelLoading =
+    health?.modelLoading === true ||
+    health?.llm.warmup === 'loading' ||
+    (health?.llm.warmup !== 'disabled' &&
+      health?.llm.warmup !== 'failed' &&
+      health?.llm.loaded === false &&
+      health?.llm.reachable === true)
+
+  // Пока сервис стартует или модель грузится, обновляем health, чтобы снять
+  // «загружается» без F5 (в начале warmup-поля может ещё не быть).
+  const shouldPollHealth = modelLoading || health?.state === 'starting'
+  useEffect(() => {
+    if (!shouldPollHealth) return
+    const timer = globalThis.setInterval(() => {
+      void refreshHealth()
+    }, 2000)
+    return () => globalThis.clearInterval(timer)
+  }, [shouldPollHealth, refreshHealth])
+
   useEffect(() => {
     let alive = true
 
@@ -333,7 +352,9 @@ export function AssistantPanel({
   const schemaLoaded = !scMode || (health?.schemaLoaded ?? true)
   const agentAlive = !scMode || (health?.agentAlive ?? true)
   const chatVisible = schemaLoaded
-  const inputBlocked = !schemaLoaded || !agentAlive
+  // Пока модель грузится в память, не отправляем вопрос: иначе первый запрос
+  // оплачивает холодную загрузку и может не уложиться в клиентский таймаут.
+  const inputBlocked = !schemaLoaded || !agentAlive || modelLoading
 
   const statusProps = useMemo(
     () => ({ health, healthError, state: requestState, elapsedMs, onCancel: cancel }),
@@ -363,6 +384,13 @@ export function AssistantPanel({
       {scMode && health && schemaLoaded && health.agentAlive === false ? (
         <div className={cx(styles['oaa-banner'], styles['oaa-banner-error'])} role="alert">
           Агент диалога не запущен. Ввод заблокирован. Запустите агент: make agent-start.
+        </div>
+      ) : null}
+
+      {modelLoading ? (
+        <div className={styles['oaa-banner']} role="status">
+          Модель загружается в память — это может занять до минуты. Поле ввода
+          станет доступно автоматически.
         </div>
       ) : null}
 

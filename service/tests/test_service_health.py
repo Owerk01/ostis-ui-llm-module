@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Iterator
 
 from ostis_ui_assistant.config import Settings
 from ostis_ui_assistant.knowledge.service import KnowledgeService
-from ostis_ui_assistant.llm.base import LLMStats
+from ostis_ui_assistant.llm.base import LLMStats, WarmupResult
 from ostis_ui_assistant.sc import service_state
 from ostis_ui_assistant.sc.service_state import CONTRACT_VERSION, ServiceState
 
@@ -30,6 +31,39 @@ class DummyBackend:
 
     def health(self) -> bool:
         return True
+
+    def loaded(self) -> bool:
+        return True
+
+    def warmup(self) -> WarmupResult:
+        return WarmupResult(loaded=True, duration_ms=42.0)
+
+
+class ColdBackend(DummyBackend):
+    def __init__(self) -> None:
+        super().__init__()
+        self.is_loaded = False
+        self.warmups = 0
+
+    def loaded(self) -> bool:
+        return self.is_loaded
+
+    def warmup(self) -> WarmupResult:
+        self.warmups += 1
+        self.is_loaded = True
+        return WarmupResult(loaded=True, duration_ms=10.0)
+
+
+class BlockingWarmupBackend(DummyBackend):
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def warmup(self) -> WarmupResult:
+        self.started.set()
+        self.release.wait(timeout=2)
+        return WarmupResult(loaded=True, duration_ms=5.0)
 
 
 def _state_with(settings: Settings, state: str, *, knowledge_source: str = "kb") -> ServiceState:
@@ -123,3 +157,77 @@ def test_health_without_state_uses_settings_defaults(settings: Settings) -> None
     assert (
         health["timeouts"]["dialogClientTimeoutS"] > health["timeouts"]["llmTimeoutS"]
     )
+
+
+def test_health_reports_warmup_ready(settings: Settings) -> None:
+    service = KnowledgeService(
+        settings.model_copy(update={"knowledge_source": "fallback"}),
+        backend=DummyBackend(),
+        state=None,
+    )
+    service.start_warmup()
+    service.wait_warmup(timeout=1)
+
+    health = service.health()
+
+    assert health["llm"]["warmup"] == "ready"
+    assert health["llm"]["loaded"] is True
+    assert health["llm"]["warmupMs"] == 42.0
+    assert health["modelLoading"] is False
+
+
+def test_health_reports_model_loading_before_warmup_finishes(settings: Settings) -> None:
+    backend = BlockingWarmupBackend()
+    service = KnowledgeService(
+        settings.model_copy(update={"knowledge_source": "fallback"}),
+        backend=backend,
+        state=None,
+    )
+    service.start_warmup()
+    assert backend.started.wait(timeout=1)
+
+    loading = service.health()
+    assert loading["llm"]["warmup"] == "loading"
+    assert loading["llm"]["loaded"] is False
+    assert loading["modelLoading"] is True
+
+    backend.release.set()
+    service.wait_warmup(timeout=1)
+    assert service.health()["llm"]["warmup"] == "ready"
+
+
+def test_ensure_warm_reloads_model_after_idle_unload(settings: Settings) -> None:
+    backend = ColdBackend()
+    service = KnowledgeService(
+        settings.model_copy(update={"knowledge_source": "fallback"}),
+        backend=backend,
+        state=None,
+    )
+    service.start_warmup()
+    service.wait_warmup(timeout=1)
+    assert backend.warmups == 1
+
+    # Ollama выгрузила модель после LLM_KEEP_ALIVE: следующий вопрос
+    # должен прогреть её до старта llm_timeout_s, а не упасть по таймауту.
+    backend.is_loaded = False
+    status = service.ensure_warm(timeout=1)
+
+    assert backend.warmups == 2
+    assert status["state"] == "ready"
+    assert status["loaded"] is True
+
+
+def test_warmup_disabled_is_not_loading(settings: Settings) -> None:
+    service = KnowledgeService(
+        settings.model_copy(
+            update={"knowledge_source": "fallback", "llm_warmup_enabled": False}
+        ),
+        backend=DummyBackend(),
+        state=None,
+    )
+    service.start_warmup()
+    service.wait_warmup(timeout=1)
+
+    health = service.health()
+    assert health["llm"]["warmup"] == "disabled"
+    assert health["modelLoading"] is False
