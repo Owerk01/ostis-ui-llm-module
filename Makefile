@@ -26,7 +26,7 @@ help:
 	@echo "Сервис и знания:"
 	@echo "  make pack         — собрать knowledge/pack.json из каталога редактора"
 	@echo "  make service      — запустить FastAPI direct-http на 127.0.0.1:8770"
-	@echo "  make panel        — запустить dev-стенд панели на 127.0.0.1:5173"
+	@echo "  make panel        — запустить dev-сервер панели на 127.0.0.1:5173"
 	@echo "  make agent        — запустить sc-агент (ASSISTANT_TRANSPORT=sc-memory)"
 	@echo "  make smoke-action — действие из скрипта: вопрос → ответ в БЗ"
 	@echo "  make kb-load      — пересобрать БЗ с kb/ui_assistant и поднять sc-machine"

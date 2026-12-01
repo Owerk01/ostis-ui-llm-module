@@ -3,9 +3,11 @@
 Изолированный компонент диалога. Панель не знает, откуда приходят ответы:
 `sc-memory` — основной транспорт через sc-память, `direct-http` — отладочный.
 
-> **AssistantPanel — не продуктовый UI.** Это эталонный dev-стенд и пример
-> встраивания. Продуктовый чат делает редактор, подключая standalone-транспорт
-> без React (`npm run build:transport` → `dist-transport/`) и свой UI-кит.
+> **AssistantPanel — продуктовый UI.** Это React-компонент диалога, который
+> редактор встраивает через библиотеку (`npm run build:lib`). Dev-сервер для
+> локального запуска — просто `AssistantPanel` + `ScMemoryTransport`
+> (см. `src/main.tsx`). Продуктовый чат делает редактор, подключая
+> standalone-транспорт без React (`npm run build:transport` → `dist-transport/`).
 
 ## Что внутри
 
@@ -26,7 +28,7 @@ src/
 │   ├── StatusBar.tsx           # модель, источник знаний, таймер, отмена
 │   ├── SourceChips.tsx         # чипы nrel_ui_answer_source
 │   └── EmptyState.tsx          # подсказки для пустого диалога
-└── dev/                        # dev-стенд (в редактор не встраивается)
+├── main.tsx                   # dev-сервер: AssistantPanel + sc-memory
 ```
 
 ## Зависимости
@@ -40,7 +42,7 @@ UI-кит и глобальные стили редактора не испол�
 ```bash
 cd panel
 npm ci
-npm run build:lib        # dist-lib/index.js, index.css и .d.ts (React, dev-стенд)
+npm run build:lib        # dist-lib/index.js, index.css и .d.ts (React)
 npm run build:transport  # dist-transport/ — пакет логики без React
 ```
 
@@ -127,16 +129,15 @@ websocket не открывается. Остальной код панели к
 - нет обращений к роутеру, сторам и глобальному состоянию редактора;
 - корень панели — `section.oaa-panel` с собственной типографикой и `box-sizing`.
 
-## Dev-стенд
+## Dev-сервер
 
 ```bash
 make service                 # FastAPI direct-http на 127.0.0.1:8770
 make panel                   # Vite на 127.0.0.1:5173
 ```
 
-В левой колонке можно выбрать транспорт (`sc-memory` по умолчанию или
-`direct-http`), указать адрес sc-сервера/сервиса и посмотреть выбранное
-основание — так проверяется `onSourceClick`.
+Dev-сервер — просто `AssistantPanel` с боевым `ScMemoryTransport` (см. `src/main.tsx`).
+Транспорт-выбор и dev-стенд больше не входят в интерфейс панели.
 
 Для боевого режима нужны запущенные sc-machine и агент:
 
@@ -146,15 +147,13 @@ make agent        # ASSISTANT_TRANSPORT=sc-memory
 make panel
 ```
 
-Для отладочного — `make service` и переключатель `direct-http`.
-
 Проверка сборки и типов:
 
 ```bash
 cd panel
 npm ci
 npm run typecheck
-npm run build        # dev-стенд → panel/dist
+npm run build        # dev-сервер → panel/dist
 npm run build:lib    # библиотека → panel/dist-lib
 ```
 

@@ -13,6 +13,5 @@
     "src/AssistantPanel.tsx",
     "src/components",
     "src/transport"
-  ],
-  "exclude": ["src/dev"]
+  ]
 }

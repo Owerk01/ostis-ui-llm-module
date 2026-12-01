@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
-// Обычная сборка — dev-стенд; `--mode lib` — React-панель;
+// Обычная сборка — dev-сервер панели; `--mode lib` — React-библиотека.
 // `--mode transport` — самостоятельный пакет логики без React.
 export default defineConfig(({ mode }) => ({
   plugins: mode === 'transport' ? [] : [react()],
