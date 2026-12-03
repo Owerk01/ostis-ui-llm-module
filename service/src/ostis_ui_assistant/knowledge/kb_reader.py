@@ -27,6 +27,8 @@ PRINCIPLE_CLASS = "concept_ui_development_principle"
 STAGE_CLASS = "concept_ui_development_stage"
 ENVIRONMENT_CLASS = "concept_ui_environment_note"
 KNOWLEDGE_CLASS = "concept_ui_knowledge"
+COMPONENT_ROOT_CLASS = "concept_ui_object"
+INCLUSION_REL = "nrel_inclusion"
 
 SECTION_CLASSES = {
     "principles": PRINCIPLE_CLASS,
@@ -134,6 +136,68 @@ def _title(node) -> str | None:
     return str(get_link_content_data(results[0].get("_link"))).strip() or None
 
 
+def _included_component_types() -> list[Any]:
+    """Типы компонентов из БЗ: `concept_ui_object => nrel_inclusion: X`.
+
+    Используется `get()`, а не `resolve()`: read-путь ничего не создаёт.
+    """
+    root = ScKeynodes.get(COMPONENT_ROOT_CLASS)
+    inclusion = ScKeynodes.get(INCLUSION_REL)
+    if not root.is_valid() or not inclusion.is_valid():
+        return []
+    templ = ScTemplate()
+    templ.quintuple(
+        root,
+        sc_type.VAR_COMMON_ARC,
+        sc_type.VAR_NODE >> "_item",
+        sc_type.VAR_PERM_POS_ARC,
+        inclusion,
+    )
+    return [row.get("_item") for row in search_by_template(templ)]
+
+
+def _discovered_component_type(addr: Any, known: set[str]) -> dict[str, Any] | None:
+    """Минимальная запись для типа, которого ещё нет в pack.
+
+    Структурные поля (`allowed_props`, `defaults`) остаются пустыми: они
+    приходят только из каталога редактора. Текст и подпись берутся из БЗ.
+    """
+    idtf = str(get_element_system_identifier(addr) or "")
+    if not idtf or idtf in known or idtf == COMPONENT_ROOT_CLASS:
+        return None
+    text = _text(addr, TEXT_REL)
+    item: dict[str, Any] = {
+        "type_id": idtf.removeprefix("concept_ui_") or idtf,
+        "sc_class": idtf,
+        "label_ru": _title(addr) or idtf,
+        "purpose_ru": text or "",
+        "allowed_props": None,
+        "defaults": {},
+        "kb_discovered": True,
+    }
+    if text:
+        item["kb_text"] = text
+    return item
+
+
+def _augment_component_types(pack: dict[str, Any]) -> dict[str, Any]:
+    """Добавляет в pack типы, появившиеся в БЗ после сборки каталога."""
+    known = {item["sc_class"] for item in pack.get("component_types", [])}
+    added: list[str] = []
+    for addr in _included_component_types():
+        item = _discovered_component_type(addr, known)
+        if item is None:
+            continue
+        pack.setdefault("component_types", []).append(item)
+        known.add(item["sc_class"])
+        added.append(item["sc_class"])
+    if added:
+        logger.info(
+            "Из БЗ добавлены новые типы компонентов: %s", ", ".join(added)
+        )
+    return pack
+
+
 def _merge_section(
     kb_items: list[dict[str, str]],
     pack_items: list[dict[str, Any]],
@@ -220,6 +284,8 @@ def load_pack_from_kb(
         result["environment_notes"] = _merge_section(
             _read_items(ENVIRONMENT_CLASS), result.get("environment_notes", []), missing
         )
+        # Новые типы появляются в БЗ через nrel_inclusion, а не через pack.
+        _augment_component_types(result)
     except Exception as exc:  # noqa: BLE001 - не повреждаем БЗ, деградируем в pack
         status.errors.append(str(exc))
         status.source = "fallback"

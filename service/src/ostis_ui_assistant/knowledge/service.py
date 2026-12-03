@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import threading
@@ -36,6 +37,7 @@ from .validate import (
     is_component_id,
     validate_answer,
 )
+from .watch import KnowledgeWatcher
 
 if TYPE_CHECKING:
     from ..sc.service_state import ServiceState
@@ -74,6 +76,7 @@ class AnswerResult:
     history_messages: int = 0
     history_tokens: int = 0
     history_truncated: bool = False
+    knowledge_revision: int = 0
 
 
 class KnowledgeService:
@@ -94,8 +97,14 @@ class KnowledgeService:
             .replace("+00:00", "Z")
         )
         self.pack = load_pack(settings.knowledge_pack_path)
+        # Базовый pack с диска: снимок БЗ каждый раз собирается поверх него,
+        # поэтому типы, добавленные в БЗ после старта, не накапливаются.
+        self._base_pack = copy.deepcopy(self.pack)
         self.template = load_template(settings.prompt_path)
         self.kb_status = KbStatus()
+        self._knowledge_lock = threading.RLock()
+        self._knowledge_revision = 0
+        self._watcher: KnowledgeWatcher | None = None
         if settings.knowledge_source == "kb":
             self.pack, self.kb_status = load_pack_from_kb(
                 self.pack,
@@ -117,9 +126,15 @@ class KnowledgeService:
         self._rewarm_lock = threading.Lock()
         self._prompt: PromptBuildResult = build_prompt(self.pack, self.template)
         self._source_map = self._build_source_map()
+        self._allowed_identifiers = self._allowed_identifiers_for(self.pack)
         self._source_aliases = {
             identifier: "ui_env_html_representation" for identifier in ENVIRONMENT_IDENTIFIERS
         }
+
+        if settings.knowledge_source == "kb" and settings.knowledge_watch_enabled:
+            self._watcher = KnowledgeWatcher()
+            if not self._watcher.start():
+                self._watcher = None
 
         logger.info(
             "Knowledge pack %s (%s): %s типов, %s свойств, %s отношений; промпт ~%s токенов",
@@ -134,6 +149,12 @@ class KnowledgeService:
     @property
     def pack_version(self) -> str:
         return str(self.pack.get("pack_version", "unknown"))
+
+    @property
+    def knowledge_version(self) -> str:
+        """Версия снимка знаний: pack + номер перечитывания БЗ."""
+        base = self.pack_version
+        return f"{base}+r{self._knowledge_revision}" if self._knowledge_revision else base
 
     @property
     def prompt_version(self) -> str:
@@ -301,16 +322,17 @@ class KnowledgeService:
         except Exception:  # noqa: BLE001 - health не должен падать из-за записи
             logger.warning("Не удалось записать состояние прогрева в БЗ", exc_info=True)
 
-    def _build_source_map(self) -> dict[str, str]:
+    def _build_source_map(self, pack: dict[str, Any] | None = None) -> dict[str, str]:
+        pack = pack if pack is not None else self.pack
         result: dict[str, str] = {}
-        for item in self.pack.get("component_types", []):
+        for item in pack.get("component_types", []):
             result[item["sc_class"]] = item.get("label_ru", item["type_id"])
-        for item in self.pack.get("properties", []):
+        for item in pack.get("properties", []):
             result[item["sc_class"]] = f"свойство {item['key']}"
-        for item in self.pack.get("relations", []):
+        for item in pack.get("relations", []):
             result[item["idtf"]] = item.get("meaning_ru", "отношение")
         for section in ("principles", "methodology_stages", "environment_notes"):
-            for item in self.pack.get(section, []):
+            for item in pack.get(section, []):
                 result[item["idtf"]] = item.get("title_ru", item["idtf"])
         # Идентификаторы HTML-трансляции упоминаются в тексте заметки, но не совпадают
         # с её idtf: без явного соответствия ответ не получил бы основание.
@@ -318,19 +340,105 @@ class KnowledgeService:
             result[identifier] = "HTML-представление компонентов"
         return result
 
+    @staticmethod
+    def _allowed_identifiers_for(pack: dict[str, Any]) -> set[str]:
+        """Статический контракт + всё, что реально описано в текущем снимке.
+
+        Без динамической части новый тип из БЗ считался бы выдуманным и
+        вырезался бы из вопроса и ответа.
+        """
+        result = set(ALL_IDENTIFIERS) | PROPERTY_KEYS
+        for item in pack.get("component_types", []):
+            result.add(item["sc_class"])
+            result.add(item.get("type_id", ""))
+        for item in pack.get("properties", []):
+            result.add(item["sc_class"])
+            result.add(item.get("key", ""))
+        for item in pack.get("relations", []):
+            result.add(item["idtf"])
+        for section in ("principles", "methodology_stages", "environment_notes"):
+            for item in pack.get(section, []):
+                result.add(item["idtf"])
+        result.discard("")
+        return result
+
+    def reload_knowledge(self) -> bool:
+        """Перечитывает знания из БЗ и атомарно подменяет снимок.
+
+        Вызывается на границе хода. При ошибке остаётся прежний снимок:
+        частично применённые знания хуже устаревших.
+        """
+        with self._knowledge_lock:
+            return self._reload_locked()
+
+    def _refresh_knowledge_if_dirty(self) -> None:
+        """Перечитывает БЗ, если watcher заметил изменения и ход ещё не начат."""
+        watcher = self._watcher
+        if watcher is None:
+            return
+        # RLock: второй воркер подождёт reload и получит уже новый снимок.
+        with self._knowledge_lock:
+            if not watcher.take_dirty():
+                return
+            self._reload_locked()
+
+    def _reload_locked(self) -> bool:
+        try:
+            pack, status = load_pack_from_kb(
+                copy.deepcopy(self._base_pack),
+                self.settings.sc_ws_url,
+                allow_fallback=self.settings.kb_fallback_allowed,
+            )
+            if status.source != "kb" and self.knowledge_source == "kb":
+                logger.warning(
+                    "Не удалось перечитать знания из БЗ (%s); оставляю прежний снимок",
+                    status.errors or status.source,
+                )
+                return False
+            prompt = build_prompt(pack, self.template)
+            source_map = self._build_source_map(pack)
+            allowed = self._allowed_identifiers_for(pack)
+        except Exception as exc:  # noqa: BLE001 - снимок не должен ронять сервис
+            logger.warning("Перечитывание знаний не удалось: %s", exc, exc_info=True)
+            return False
+
+        self.pack = pack
+        self.kb_status = status
+        self.knowledge_source = status.source
+        self._prompt = prompt
+        self._source_map = source_map
+        self._allowed_identifiers = allowed
+        self._knowledge_revision += 1
+        if self._watcher is not None:
+            self._watcher.refresh_link_subscriptions()
+        logger.info(
+            "Знания перечитаны из БЗ (ревизия %s): %s типов, %s свойств, "
+            "%s принципов, %s этапов",
+            self._knowledge_revision,
+            len(self.pack.get("component_types", [])),
+            len(self.pack.get("properties", [])),
+            len(self.pack.get("principles", [])),
+            len(self.pack.get("methodology_stages", [])),
+        )
+        return True
+
     def _sources_for(
-        self, text: str, context: InstanceContext | None = None
+        self,
+        text: str,
+        context: InstanceContext | None = None,
+        source_map: dict[str, str] | None = None,
     ) -> list[dict[str, str]]:
+        mapping = source_map if source_map is not None else self._source_map
         sources: list[dict[str, str]] = []
         seen: set[str] = set()
         for identifier in extract_identifiers(text):
-            if identifier not in self._source_map:
+            if identifier not in mapping:
                 continue
             source_idtf = self._source_aliases.get(identifier, identifier)
             if source_idtf in seen:
                 continue
             seen.add(source_idtf)
-            sources.append({"idtf": source_idtf, "labelRu": self._source_map[identifier]})
+            sources.append({"idtf": source_idtf, "labelRu": mapping[identifier]})
 
         # Основания-экземпляры — наравне с каталогом: упомянутый в ответе id
         # становится основанием, только если узел реально прочитан из БЗ.
@@ -375,6 +483,7 @@ class KnowledgeService:
         deadline: float | None = None,
         cancel_event: threading.Event | None = None,
         instance_ids: set[str] | None = None,
+        allowed_identifiers: set[str] | None = None,
     ) -> str:
         """Один repair-запрос, ограниченный тем же дедлайном и отменой."""
         if cancel_event is not None and cancel_event.is_set():
@@ -382,7 +491,11 @@ class KnowledgeService:
         if deadline is not None and time.perf_counter() >= deadline:
             return text
 
-        allowed_ids = ALL_IDENTIFIERS | PROPERTY_KEYS | (instance_ids or set())
+        allowed_ids = (
+            (allowed_identifiers or ALL_IDENTIFIERS)
+            | PROPERTY_KEYS
+            | (instance_ids or set())
+        )
         allowed = ", ".join(sorted(allowed_ids))
         request = (
             "В ответе ассистента есть идентификаторы, которых нет в базе знаний: "
@@ -423,21 +536,39 @@ class KnowledgeService:
         if not question:
             raise ValueError("Пустой запрос")
 
+        # Снимок знаний фиксируется на границе хода: reload не должен менять
+        # промпт посреди генерации, даже если события пришли во время ответа.
+        self._refresh_knowledge_if_dirty()
+        with self._knowledge_lock:
+            pack = self.pack
+            template = self.template
+            source_map = self._source_map
+            allowed_identifiers = self._allowed_identifiers
+            knowledge_source = self.knowledge_source
+            pack_version = str(pack.get("pack_version", "unknown"))
+            knowledge_revision = self._knowledge_revision
+
         # Неизвестные идентификаторы в вопросе заменяются, но вопрос доходит до LLM.
         # Детерминированный отказ — только если после санитизации не осталось смысла.
-        prompt_question = sanitize_question(question)
+        prompt_question = sanitize_question(question, whitelist=allowed_identifiers)
         guard = "sanitized" if prompt_question != question else ""
         if guard:
             remainder = prompt_question.replace("«неизвестный идентификатор»", "")
             remainder = remainder.strip(" \t\n,.;:!?-—")
             if len(remainder) < 3:
-                built = build_messages(question, self.pack, self.template)
+                built = build_messages(
+                    question,
+                    pack,
+                    template,
+                    whitelist=allowed_identifiers,
+                )
                 result = AnswerResult(
                     text=refusal_text("unknown_id", question),
                     model=self.settings.llm_model,
                     prompt_version=self.prompt_version,
-                    pack_version=self.pack_version,
-                    knowledge_source=self.knowledge_source,
+                    pack_version=pack_version,
+                    knowledge_source=knowledge_source,
+                    knowledge_revision=knowledge_revision,
                     guard="unknown_identifier",
                 )
                 self._write_log(question, result, built)
@@ -446,14 +577,15 @@ class KnowledgeService:
         prompt_history = prepare_history(history or [], self.settings.dialog_history_turns)
         built = build_messages(
             prompt_question,
-            self.pack,
-            self.template,
+            pack,
+            template,
             budget=self.settings.knowledge_token_budget,
             context=context,
             instance_budget=self.settings.instance_token_budget,
             history=prompt_history,
             history_budget=self.settings.history_token_budget,
             language_question=question,
+            whitelist=allowed_identifiers,
         )
         started = time.perf_counter()
         deadline = started + self.settings.llm_timeout_s
@@ -486,13 +618,14 @@ class KnowledgeService:
                 text=refusal_text("policy", question),
                 model=self.settings.llm_model,
                 prompt_version=self.prompt_version,
-                pack_version=self.pack_version,
+                pack_version=pack_version,
                 prompt_tokens=stats.prompt_tokens,
                 output_tokens=stats.output_tokens,
                 latency_ms=round((time.perf_counter() - started) * 1000, 1),
                 tokens_unavailable=stats.tokens_unavailable,
                 token_budget_warning=token_warning,
-                knowledge_source=self.knowledge_source,
+                knowledge_source=knowledge_source,
+                knowledge_revision=knowledge_revision,
                 guard="policy",
             )
             self._write_log(question, result, built)
@@ -511,22 +644,32 @@ class KnowledgeService:
                     deadline=deadline,
                     cancel_event=cancel_event,
                     instance_ids=read_instances,
+                    allowed_identifiers=allowed_identifiers,
                 )
             finally:
                 repair_times.append((time.perf_counter() - repair_started) * 1000)
 
         validation: ValidationResult = validate_answer(
-            raw_text, repair=repair, instance_ids=allowed_instances
+            raw_text,
+            repair=repair,
+            whitelist=allowed_identifiers,
+            instance_ids=allowed_instances,
         )
         latency_ms = (time.perf_counter() - started) * 1000
-        sources = self._sources_for(validation.text, context)
-        final_unknown = find_unknown_by_class(validation.text, instance_ids=allowed_instances)
+        sources = self._sources_for(
+            validation.text, context, source_map=source_map
+        )
+        final_unknown = find_unknown_by_class(
+            validation.text,
+            whitelist=allowed_identifiers,
+            instance_ids=allowed_instances,
+        )
 
         result = AnswerResult(
             text=validation.text,
             model=self.settings.llm_model,
             prompt_version=self.prompt_version,
-            pack_version=self.pack_version,
+            pack_version=pack_version,
             sources=sources,
             prompt_tokens=stats.prompt_tokens,
             output_tokens=stats.output_tokens,
@@ -539,7 +682,8 @@ class KnowledgeService:
             unknown_in_final=final_unknown.all,
             unknown_in_final_catalog=final_unknown.catalog,
             unknown_in_final_instance=final_unknown.instance,
-            knowledge_source=self.knowledge_source,
+            knowledge_source=knowledge_source,
+            knowledge_revision=knowledge_revision,
             guard=guard,
             instance_tokens=built.instance_tokens,
             instance_shown=built.instance_shown,
@@ -573,6 +717,7 @@ class KnowledgeService:
             "unknown_in_final_catalog": result.unknown_in_final_catalog,
             "unknown_in_final_instance": result.unknown_in_final_instance,
             "knowledge_source": result.knowledge_source,
+            "knowledge_revision": result.knowledge_revision,
             "prompt_estimated_tokens": built.system_tokens,
             "instance_tokens": result.instance_tokens,
             "instance_components_shown": result.instance_shown,
@@ -651,6 +796,11 @@ class KnowledgeService:
                 "connected": self.kb_status.connected,
                 "knowledgeSource": knowledge_source,
                 "packVersion": pack_version,
+                "knowledgeVersion": self.knowledge_version,
+                "knowledgeRevision": self._knowledge_revision,
+                "watch": (
+                    self._watcher.stats() if self._watcher is not None else None
+                ),
                 "degraded": bool(self.pack.get("degraded")),
                 "partial": self.kb_status.partial,
                 "missing": self.kb_status.missing,
@@ -664,6 +814,8 @@ class KnowledgeService:
             "warmup": warmup_state,
             "model": model,
             "packVersion": pack_version,
+            "knowledgeVersion": self.knowledge_version,
+            "knowledgeRevision": self._knowledge_revision,
             "promptVersion": prompt_version,
             "knowledgeSource": knowledge_source,
             "queueDepth": queue_depth,
@@ -688,6 +840,9 @@ class KnowledgeService:
         }
 
     def close(self) -> None:
+        if self._watcher is not None:
+            self._watcher.close()
+            self._watcher = None
         close = getattr(self.backend, "close", None)
         if callable(close):
             close()

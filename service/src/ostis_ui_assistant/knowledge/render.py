@@ -630,15 +630,19 @@ def build_prompt(
     )
 
 
-def sanitize_question(question: str) -> str:
+def sanitize_question(
+    question: str, whitelist: set[str] | None = None
+) -> str:
     """Заменяет неизвестные идентификаторы в вопросе нейтральной формулировкой.
 
     Модель склонна цитировать идентификатор из вопроса даже при отказе, что даёт
     ложную «галлюцинацию». Вопрос в журнале и БЗ сохраняется в исходном виде.
+    `whitelist` расширяется динамически: типы, добавленные в БЗ после старта,
+    не должны вырезаться из вопроса.
     """
     # Вопрос может цитировать id экземпляра из БЗ: это не галлюцинация модели,
     # и замороженный промпт при mode=none должен остаться побайтово прежним.
-    unknown = find_unknown_by_class(question).catalog
+    unknown = find_unknown_by_class(question, whitelist).catalog
     if not unknown:
         return question
     result = question
@@ -663,6 +667,7 @@ def build_messages(
     history: list[dict[str, str]] | None = None,
     history_budget: int = HISTORY_TOKEN_BUDGET,
     language_question: str | None = None,
+    whitelist: set[str] | None = None,
 ) -> PromptBuildResult:
     result = build_prompt(pack, template, budget=budget)
     messages: list[dict[str, str]] = [{"role": "system", "content": result.system_prompt}]
@@ -709,6 +714,8 @@ def build_messages(
         result.system_tokens = estimate_tokens(result.system_prompt)
         messages[0]["content"] = result.system_prompt
         messages.append({"role": "system", "content": directive})
-    messages.append({"role": "user", "content": sanitize_question(question)})
+    messages.append(
+        {"role": "user", "content": sanitize_question(question, whitelist=whitelist)}
+    )
     result.messages = messages
     return result

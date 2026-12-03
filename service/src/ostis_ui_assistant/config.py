@@ -64,6 +64,9 @@ class Settings(BaseSettings):
     assistant_transport: Literal["sc-memory", "direct-http"] = "sc-memory"
     knowledge_source: Literal["kb", "fallback"] = "kb"
     kb_fallback_allowed: bool = True
+    # Подписка на изменения знаний в живой БЗ. Перечитывание выполняется на
+    # границе хода; пересборка kb.bin и перезапуск sc-machine не отслеживаются.
+    knowledge_watch_enabled: bool = True
 
     # --- Сервис ---
     api_host: str = "127.0.0.1"
